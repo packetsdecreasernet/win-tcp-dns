@@ -1,16 +1,21 @@
 name: release
 
-# Builds the Windows executables and publishes them as a GitHub Release,
-# so users can download a ready-made exe instead of installing Go.
+# Builds the Windows executables and publishes them as a GitHub Release, so
+# users can download a ready-made exe instead of installing Go.
 #
-# Trigger it by pushing a tag:
-#     git tag v1.0.0 && git push origin v1.0.0
-# or from the Actions tab via "Run workflow".
+# Two ways to trigger it:
+#   1. Actions tab -> "release" -> "Run workflow", type a version, done.
+#   2. Push any tag:  git tag v1.0.0 && git push origin v1.0.0
 
 on:
   push:
-    tags: ['v*']
+    tags: ['*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish, e.g. v1.0.0'
+        required: true
+        default: 'v1.0.0'
 
 permissions:
   contents: write
@@ -26,7 +31,9 @@ jobs:
           go-version: '1.22'
 
       - name: Test
-        run: go vet ./... && go test -race -count=1 ./...
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
 
       - name: Build
         run: ./build.sh
@@ -42,25 +49,34 @@ jobs:
             esac
             dir=tcp-dns-$arch
             mkdir -p "$dir"
-            cp "$exe" "$dir/"
+            cp "$exe" "$dir/tcp-dns.exe"
             cp ../install.ps1 ../uninstall.ps1 ../INSTALL.bat ../UNINSTALL.bat ../README.md "$dir/"
             zip -qr "tcp-dns-$arch.zip" "$dir"
           done
-          sha256sum *.zip *.exe > SHA256SUMS.txt
+          sha256sum *.zip > SHA256SUMS.txt
           ls -la
 
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
+          # On a tag push the tag name is the version; on a manual run it comes
+          # from the input above.
+          TAG: ${{ github.event.inputs.version || github.ref_name }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "tcp-dns ${GITHUB_REF_NAME}" \
-            --generate-notes \
-            build/tcp-dns-amd64.zip \
-            build/tcp-dns-x86.zip \
-            build/tcp-dns-arm64.zip \
-            build/SHA256SUMS.txt
+          set -eu
+          FILES="build/tcp-dns-amd64.zip build/tcp-dns-x86.zip build/tcp-dns-arm64.zip build/SHA256SUMS.txt"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Re-running for an existing version just replaces the files.
+            gh release upload "$TAG" $FILES --clobber
+          else
+            gh release create "$TAG" \
+              --title "tcp-dns $TAG" \
+              --target "$GITHUB_SHA" \
+              --generate-notes \
+              --latest \
+              $FILES
+          fi
+          echo "published: $(gh release view "$TAG" --json url -q .url)"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
