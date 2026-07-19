@@ -11,16 +11,16 @@ import (
 	"time"
 )
 
-// Upstream ist ein DNS-Server, den wir ausschliesslich per TCP ansprechen
-// (optional TLS-verschluesselt = DNS over TLS, RFC 7858).
+// Upstream is a DNS server we talk to over TCP only, optionally wrapped in TLS
+// (DNS over TLS, RFC 7858).
 //
-// Offene Verbindungen werden gepoolt: ohne Wiederverwendung kostet jede Query
-// einen TCP-Handshake (bei DoT zusaetzlich einen TLS-Handshake), was die
-// Aufloesung spuerbar verlangsamt. RFC 7766 erlaubt und empfiehlt Keep-Alive.
+// Open connections are pooled: without reuse every query costs a TCP handshake,
+// plus a TLS handshake when DoT is on, which is clearly noticeable during name
+// resolution. RFC 7766 explicitly allows and recommends keeping them alive.
 type Upstream struct {
 	Addr      string // host:port
 	TLS       bool
-	TLSName   string // ServerName fuer die Zertifikatspruefung
+	TLSName   string // ServerName used for certificate verification
 	Timeout   time.Duration
 	IdleAfter time.Duration
 
@@ -64,10 +64,10 @@ func (u *Upstream) dial() (net.Conn, error) {
 	})
 }
 
-// get liefert eine gepoolte Verbindung oder baut eine neue auf. reused sagt,
-// ob die Verbindung aus dem Pool kam — eine solche kann vom Server bereits
-// geschlossen worden sein, ohne dass wir es wissen, daher ist ein Fehler
-// darauf kein echter Fehler, sondern ein Grund fuer genau einen Retry.
+// get returns a pooled connection or dials a new one. reused reports whether it
+// came from the pool - such a connection may have been closed by the server
+// without us noticing, so an error on it is not a real failure but a reason for
+// exactly one retry.
 func (u *Upstream) get() (c net.Conn, reused bool, err error) {
 	u.mu.Lock()
 	now := time.Now()
@@ -97,8 +97,8 @@ func (u *Upstream) put(c net.Conn) {
 	u.mu.Unlock()
 }
 
-// reap schliesst abgelaufene Leerlaufverbindungen, damit wir keine Sockets
-// halten, solange nichts los ist.
+// reap closes expired idle connections so we do not hold sockets open while
+// nothing is going on.
 func (u *Upstream) reap() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -114,7 +114,7 @@ func (u *Upstream) reap() {
 	u.idle = keep
 }
 
-// Exchange schickt die Query per TCP zum Upstream und liefert die Antwort.
+// Exchange sends the query to the upstream over TCP and returns the response.
 func (u *Upstream) Exchange(q []byte) ([]byte, error) {
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -130,7 +130,7 @@ func (u *Upstream) Exchange(q []byte) ([]byte, error) {
 		c.Close()
 		lastErr = err
 		if !reused {
-			break // frische Verbindung kaputt -> echter Fehler, kein Retry
+			break // a fresh connection failing is a real error, not worth retrying
 		}
 	}
 	return nil, lastErr
@@ -143,9 +143,8 @@ func roundtrip(c net.Conn, q []byte, timeout time.Duration) ([]byte, error) {
 	if err := writeMsg(c, q); err != nil {
 		return nil, err
 	}
-	// Auf einer wiederverwendeten Verbindung kann theoretisch noch eine
-	// verspaetete Antwort einer abgebrochenen Query liegen; wir verwerfen
-	// alles, bis die Transaction-ID passt.
+	// A reused connection may still carry a late response to a query we gave
+	// up on, so discard anything until the transaction ID matches.
 	for i := 0; i < 4; i++ {
 		resp, err := readMsg(c)
 		if err != nil {
@@ -155,14 +154,14 @@ func roundtrip(c net.Conn, q []byte, timeout time.Duration) ([]byte, error) {
 			return resp, nil
 		}
 	}
-	return nil, errors.New("kein passender transaction-id in der antwort")
+	return nil, errors.New("no response with a matching transaction id")
 }
 
-// writeMsg schreibt eine DNS-Nachricht im TCP-Format: 2 Byte Laenge (Big
-// Endian) gefolgt von der Nachricht selbst (RFC 1035 4.2.2).
+// writeMsg writes a DNS message in TCP framing: two length bytes (big endian)
+// followed by the message itself (RFC 1035 section 4.2.2).
 func writeMsg(w io.Writer, msg []byte) error {
 	if len(msg) > 65535 {
-		return fmt.Errorf("dns-nachricht zu gross: %d byte", len(msg))
+		return fmt.Errorf("dns message too large: %d bytes", len(msg))
 	}
 	buf := make([]byte, 2+len(msg))
 	binary.BigEndian.PutUint16(buf, uint16(len(msg)))
@@ -187,8 +186,8 @@ func readMsg(r io.Reader) ([]byte, error) {
 	return msg, nil
 }
 
-// Pool haelt mehrere Upstreams und merkt sich den zuletzt funktionierenden,
-// damit nach einem Ausfall nicht jede Query erneut in den Timeout laeuft.
+// Pool holds several upstreams and remembers the last one that worked, so that
+// after an outage not every single query runs into the same timeout again.
 type Pool struct {
 	ups []*Upstream
 	mu  sync.Mutex
@@ -225,7 +224,7 @@ func (p *Pool) Exchange(q []byte) ([]byte, *Upstream, error) {
 			return resp, p.ups[idx], nil
 		}
 		lastErr = err
-		logf("upstream %s fehlgeschlagen: %v", p.ups[idx], err)
+		logf("upstream %s failed: %v", p.ups[idx], err)
 	}
 	return nil, nil, lastErr
 }

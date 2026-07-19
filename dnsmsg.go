@@ -6,23 +6,24 @@ import (
 	"strings"
 )
 
-// Minimale DNS-Wireformat-Helfer. Wir parsen bewusst nur so viel wie noetig:
-// EDNS-Buffergroesse (fuer korrekte UDP-Truncation), QNAME (fuer Logging) und
-// den Header (fuer SERVFAIL-Antworten). Der Rest wird 1:1 durchgereicht.
+// Minimal DNS wire format helpers. We deliberately parse only as much as we
+// need: the EDNS buffer size (for correct UDP truncation), the QNAME (for
+// logging) and the header (for SERVFAIL replies). Everything else is passed
+// through untouched.
 
 const headerLen = 12
 
 var errFormat = errors.New("malformed dns message")
 
-// skipName ueberspringt einen (ggf. komprimierten) Domainnamen ab off und
-// liefert den Offset des ersten Bytes danach.
+// skipName skips a (possibly compressed) domain name starting at off and
+// returns the offset of the first byte after it.
 func skipName(b []byte, off int) (int, error) {
 	for off < len(b) {
 		l := int(b[off])
 		switch {
 		case l == 0:
 			return off + 1, nil
-		case l&0xC0 == 0xC0: // Pointer: 2 Byte, danach ist der Name zu Ende
+		case l&0xC0 == 0xC0: // pointer: two bytes, and the name ends there
 			if off+1 >= len(b) {
 				return 0, errFormat
 			}
@@ -36,7 +37,7 @@ func skipName(b []byte, off int) (int, error) {
 	return 0, errFormat
 }
 
-// questionEnd liefert den Offset direkt hinter der Question-Section.
+// questionEnd returns the offset just past the question section.
 func questionEnd(b []byte) (int, error) {
 	if len(b) < headerLen {
 		return 0, errFormat
@@ -55,8 +56,8 @@ func questionEnd(b []byte) (int, error) {
 	return off, nil
 }
 
-// ednsUDPSize liefert die vom Client per OPT-RR angekuendigte UDP-Buffergroesse.
-// Ohne OPT-RR gilt das klassische Limit von 512 Byte (RFC 1035).
+// ednsUDPSize returns the UDP buffer size the client announced via its OPT RR.
+// Without an OPT RR the classic 512 byte limit applies (RFC 1035).
 func ednsUDPSize(q []byte) int {
 	off, err := questionEnd(q)
 	if err != nil {
@@ -74,8 +75,8 @@ func ednsUDPSize(q []byte) int {
 			return 512
 		}
 		rrType := binary.BigEndian.Uint16(q[off : off+2])
-		if rrType == 41 && i >= an+ns { // OPT, nur in der Additional-Section gueltig
-			size := int(binary.BigEndian.Uint16(q[off+2 : off+4])) // CLASS == Buffergroesse
+		if rrType == 41 && i >= an+ns { // OPT, only valid in the additional section
+			size := int(binary.BigEndian.Uint16(q[off+2 : off+4])) // the CLASS field carries the buffer size
 			if size < 512 {
 				size = 512
 			}
@@ -92,8 +93,8 @@ func ednsUDPSize(q []byte) int {
 	return 512
 }
 
-// truncate kuerzt eine zu grosse Antwort auf Header + Question und setzt das
-// TC-Bit, damit der Client per TCP nachfragt (bei uns: erneut ueber den Proxy).
+// truncate cuts an oversized response back to header plus question and sets the
+// TC bit, so the client retries over TCP - which lands here again.
 func truncate(resp []byte, max int) []byte {
 	if len(resp) <= max {
 		return resp
@@ -114,8 +115,8 @@ func truncate(resp []byte, max int) []byte {
 	return out
 }
 
-// errorReply baut eine Antwort mit dem angegebenen RCODE aus der Anfrage.
-// Ohne so eine Antwort laeuft der Windows-Resolver in lange Retry-Timeouts.
+// errorReply builds a response with the given RCODE out of the query. Without
+// one, the Windows resolver sits through its full retry timeout.
 func errorReply(q []byte, rcode byte) []byte {
 	if len(q) < headerLen {
 		return nil
@@ -126,7 +127,7 @@ func errorReply(q []byte, rcode byte) []byte {
 	}
 	out := make([]byte, end)
 	copy(out, q[:end])
-	out[2] = 0x80 | (q[2] & 0x7A)  // QR=1, Opcode und RD uebernehmen
+	out[2] = 0x80 | (q[2] & 0x7A)  // QR=1, keep opcode and RD
 	out[3] = 0x80 | (rcode & 0x0F) // RA=1
 	if end == headerLen {
 		binary.BigEndian.PutUint16(out[4:6], 0)
@@ -151,7 +152,7 @@ func rcode(b []byte) byte {
 	return b[3] & 0x0F
 }
 
-// describe liefert "example.com/A" fuer Logausgaben.
+// describe renders "example.com/A" for log output.
 func describe(q []byte) string {
 	if len(q) < headerLen || binary.BigEndian.Uint16(q[4:6]) == 0 {
 		return "?"

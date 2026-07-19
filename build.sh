@@ -1,5 +1,5 @@
 #!/bin/sh
-# Baut die Windows-Binaries nach build/.
+# Builds the Windows executables into build/.
 set -e
 cd "$(dirname "$0")"
 
@@ -14,7 +14,7 @@ build() {
 }
 
 mkdir -p build
-echo "baue:"
+echo "building:"
 build amd64 tcp-dns.exe
 build 386   tcp-dns-x86.exe
 build arm64 tcp-dns-arm64.exe

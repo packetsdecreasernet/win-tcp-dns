@@ -27,14 +27,14 @@ func vlogf(format string, a ...any) {
 
 func main() {
 	var (
-		listen   = flag.String("listen", "127.0.0.1:53,[::1]:53", "Lokale Adressen (UDP+TCP), kommagetrennt")
-		upstream = flag.String("upstream", "1.1.1.1,8.8.8.8", "Upstream-Resolver, kommagetrennt. Reihenfolge = Prioritaet")
-		useTLS   = flag.Bool("tls", false, "DNS over TLS zum Upstream (Port 853 statt 53)")
-		tlsName  = flag.String("tls-name", "", "Erwarteter Zertifikatsname, z.B. cloudflare-dns.com (Standard: die IP/der Host selbst)")
-		timeout  = flag.Duration("timeout", 4*time.Second, "Timeout pro Upstream-Anfrage")
-		idle     = flag.Duration("idle", 25*time.Second, "Wie lange TCP-Verbindungen zum Upstream offen bleiben")
-		maxConc  = flag.Int("max-concurrent", 256, "Maximal gleichzeitig bearbeitete Anfragen")
-		v        = flag.Bool("v", false, "Jede Anfrage protokollieren")
+		listen   = flag.String("listen", "127.0.0.1:53,[::1]:53", "local addresses to listen on (UDP+TCP), comma separated")
+		upstream = flag.String("upstream", "1.1.1.1,8.8.8.8", "upstream resolvers, comma separated, in order of preference")
+		useTLS   = flag.Bool("tls", false, "use DNS over TLS towards the upstream (default port becomes 853)")
+		tlsName  = flag.String("tls-name", "", "expected certificate name, e.g. cloudflare-dns.com (default: the host itself)")
+		timeout  = flag.Duration("timeout", 4*time.Second, "timeout per upstream query")
+		idle     = flag.Duration("idle", 25*time.Second, "how long upstream TCP connections are kept open")
+		maxConc  = flag.Int("max-concurrent", 256, "maximum number of queries handled at the same time")
+		v        = flag.Bool("v", false, "log every query")
 	)
 	flag.Parse()
 	verbose = *v
@@ -56,7 +56,7 @@ func main() {
 		})
 	}
 	if len(ups) == 0 {
-		log.Fatal("kein upstream angegeben")
+		log.Fatal("no upstream given")
 	}
 
 	srv := &server{pool: NewPool(ups), sem: make(chan struct{}, *maxConc)}
@@ -68,26 +68,27 @@ func main() {
 			logf("UDP %s: %v", addr, err)
 		} else {
 			started++
-			logf("lausche UDP %s", addr)
+			logf("listening on UDP %s", addr)
 		}
 		if err := srv.listenTCP(addr); err != nil {
 			logf("TCP %s: %v", addr, err)
 		} else {
 			started++
-			logf("lausche TCP %s", addr)
+			logf("listening on TCP %s", addr)
 		}
 	}
 	if started == 0 {
-		log.Fatal("kein listener konnte gestartet werden (port 53 belegt oder keine adminrechte?)")
+		log.Fatal("could not start any listener - is port 53 already in use, or is this not running as administrator?")
 	}
 	for _, u := range ups {
 		logf("upstream: %s", u)
 	}
+	logf("ready - point your network adapter's DNS server at this address")
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
-	logf("beende")
+	logf("shutting down")
 }
 
 type server struct {
@@ -102,8 +103,8 @@ func (s *server) listenUDP(addr string) error {
 		return err
 	}
 	go func() {
-		// 64 KiB: die maximale Groesse einer UDP-Nutzlast. Ueber Loopback
-		// kommen durchaus grosse EDNS-Queries an.
+		// 64 KiB: the largest possible UDP payload. Large EDNS queries do
+		// show up over loopback.
 		buf := make([]byte, 65535)
 		for {
 			n, from, err := pc.ReadFrom(buf)
@@ -127,13 +128,12 @@ func (s *server) handleUDP(pc net.PacketConn, to net.Addr, q []byte) {
 	if resp == nil {
 		return
 	}
-	// Antworten, die nicht in den vom Client angekuendigten Puffer passen,
-	// muessen gekuerzt werden — der Client fragt dann per TCP nach und landet
-	// wieder bei uns.
+	// Responses that do not fit the buffer the client announced must be
+	// truncated. The client then retries over TCP and ends up here again.
 	resp = truncate(resp, ednsUDPSize(q))
 	if err := pc.SetWriteDeadline(time.Now().Add(2 * time.Second)); err == nil {
 		if _, err := pc.WriteTo(resp, to); err != nil {
-			vlogf("udp write an %s: %v", to, err)
+			vlogf("udp write to %s: %v", to, err)
 		}
 	}
 }
@@ -159,8 +159,8 @@ func (s *server) listenTCP(addr string) error {
 func (s *server) handleTCP(c net.Conn) {
 	defer c.Close()
 	for {
-		// Der Windows-Resolver haelt TCP-Verbindungen offen und stellt
-		// mehrere Anfragen darueber, daher die Schleife.
+		// The Windows resolver keeps TCP connections open and sends several
+		// queries over them, hence the loop.
 		if err := c.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
 			return
 		}
@@ -181,8 +181,8 @@ func (s *server) handleTCP(c net.Conn) {
 	}
 }
 
-// resolve reicht die Anfrage an den Upstream weiter. Bei Fehlern gibt es eine
-// SERVFAIL-Antwort statt gar nichts — sonst wartet Windows in den Timeout.
+// resolve forwards the query to an upstream. On failure it answers SERVFAIL
+// rather than staying silent, which would make Windows wait for its timeout.
 func (s *server) resolve(q []byte, proto string) []byte {
 	start := time.Now()
 	resp, up, err := s.pool.Exchange(q)
@@ -190,18 +190,18 @@ func (s *server) resolve(q []byte, proto string) []byte {
 		logf("%s %s: %v", proto, describe(q), err)
 		return errorReply(q, 2) // SERVFAIL
 	}
-	vlogf("%s %s -> %s rcode=%d %d byte in %v",
+	vlogf("%s %s -> %s rcode=%d %d bytes in %v",
 		proto, describe(q), up, rcode(resp), len(resp), time.Since(start).Round(time.Millisecond))
 	return resp
 }
 
-// spawn begrenzt die Zahl paralleler Anfragen, damit ein Query-Sturm nicht
-// beliebig viele Upstream-Verbindungen aufmacht.
+// spawn caps the number of queries in flight so a query storm cannot open an
+// unbounded number of upstream connections.
 func (s *server) spawn(fn func()) {
 	select {
 	case s.sem <- struct{}{}:
 	default:
-		vlogf("anfrage verworfen: limit erreicht")
+		vlogf("query dropped: concurrency limit reached")
 		return
 	}
 	s.wg.Add(1)
@@ -221,8 +221,8 @@ func split(s string) []string {
 	return out
 }
 
-// withPort haengt den Standardport an, falls keiner angegeben wurde.
-// Beruecksichtigt IPv6-Literale wie ::1 bzw. [::1]:53.
+// withPort appends the default port if none was given. Handles IPv6 literals
+// such as ::1 and [::1]:53.
 func withPort(addr, port string) string {
 	if _, _, err := net.SplitHostPort(addr); err == nil {
 		return addr

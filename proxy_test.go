@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// buildQuery baut eine Standard-Query. bufsize > 0 haengt einen OPT-RR an.
+// buildQuery builds a standard query. A bufsize > 0 appends an OPT RR.
 func buildQuery(id uint16, name string, qtype uint16, bufsize uint16) []byte {
 	var b bytes.Buffer
 	hdr := make([]byte, headerLen)
@@ -31,14 +31,14 @@ func buildQuery(id uint16, name string, qtype uint16, bufsize uint16) []byte {
 	if bufsize > 0 {
 		b.WriteByte(0)                                     // root name
 		_ = binary.Write(&b, binary.BigEndian, uint16(41)) // OPT
-		_ = binary.Write(&b, binary.BigEndian, bufsize)    // "CLASS" = Buffergroesse
+		_ = binary.Write(&b, binary.BigEndian, bufsize)    // "CLASS" carries the buffer size
 		b.Write([]byte{0, 0, 0, 0, 0, 0})                  // TTL + RDLEN
 	}
 	return b.Bytes()
 }
 
-// stubUpstream ist ein TCP-DNS-Server, der auf jede Query mit padLen Bytes
-// Fuellmaterial hinter der Question antwortet.
+// stubUpstream is a TCP DNS server that answers every query with padLen bytes
+// of filler after the question section.
 func stubUpstream(t *testing.T, padLen int) (addr string, queries *int32Counter) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -93,11 +93,11 @@ func newTestServer(t *testing.T, upstreamAddr string) *server {
 	}
 }
 
-// listenLocal startet UDP+TCP auf einem freien Port und liefert die Adresse.
+// listenLocal starts UDP+TCP on a free port and returns the address.
 func listenLocal(t *testing.T, s *server) string {
 	t.Helper()
-	// Port zunaechst per UDP reservieren geht nicht portabel; wir probieren
-	// hohe Ports durch, bis beide Protokolle frei sind.
+	// Reserving a port via UDP first is not portable, so walk up through high
+	// ports until both protocols are free.
 	for port := 15300; port < 15400; port++ {
 		addr := "127.0.0.1:" + itoa(port)
 		if s.listenUDP(addr) != nil {
@@ -108,7 +108,7 @@ func listenLocal(t *testing.T, s *server) string {
 		}
 		return addr
 	}
-	t.Fatal("kein freier port")
+	t.Fatal("no free port")
 	return ""
 }
 
@@ -135,16 +135,16 @@ func TestUDPQueryForwardedOverTCP(t *testing.T) {
 	resp := buf[:n]
 
 	if got := msgID(resp); got != 0x1234 {
-		t.Errorf("transaction id = %#x, erwartet 0x1234", got)
+		t.Errorf("transaction id = %#x, want 0x1234", got)
 	}
 	if resp[2]&0x80 == 0 {
-		t.Error("QR-bit nicht gesetzt")
+		t.Error("QR bit not set")
 	}
 	if got := describe(resp); got != "example.com./A" {
 		t.Errorf("question section = %q", got)
 	}
 	if counter.get() != 1 {
-		t.Errorf("upstream sah %d queries, erwartet 1", counter.get())
+		t.Errorf("upstream saw %d queries, want 1", counter.get())
 	}
 }
 
@@ -158,8 +158,8 @@ func TestTCPQueryAndConnectionReuse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	// Mehrere Queries ueber dieselbe Client-Verbindung, wie es der
-	// Windows-Resolver macht.
+	// Several queries over one client connection, the way the Windows resolver
+	// does it.
 	for i := 0; i < 3; i++ {
 		id := uint16(100 + i)
 		if err := writeMsg(c, buildQuery(id, "test.local", 28, 0)); err != nil {
@@ -175,21 +175,21 @@ func TestTCPQueryAndConnectionReuse(t *testing.T) {
 		}
 	}
 	if counter.get() != 3 {
-		t.Errorf("upstream sah %d queries, erwartet 3", counter.get())
+		t.Errorf("upstream saw %d queries, want 3", counter.get())
 	}
-	// Nach den Queries muss genau eine Upstream-Verbindung im Pool liegen —
-	// sonst wird pro Query neu verbunden.
+	// Exactly one upstream connection must be left in the pool afterwards,
+	// otherwise we are reconnecting on every query.
 	u := s.pool.ups[0]
 	u.mu.Lock()
 	idle := len(u.idle)
 	u.mu.Unlock()
 	if idle != 1 {
-		t.Errorf("%d leerlaufverbindungen im pool, erwartet 1", idle)
+		t.Errorf("%d idle connections in the pool, want 1", idle)
 	}
 }
 
 func TestUDPResponseTruncatedWhenTooLarge(t *testing.T) {
-	up, _ := stubUpstream(t, 2000) // Antwort deutlich groesser als 512 Byte
+	up, _ := stubUpstream(t, 2000) // response well over 512 bytes
 	s := newTestServer(t, up)
 	addr := listenLocal(t, s)
 
@@ -199,7 +199,7 @@ func TestUDPResponseTruncatedWhenTooLarge(t *testing.T) {
 	}
 	defer c.Close()
 
-	// Ohne EDNS: Limit 512 -> muss gekuerzt werden, TC gesetzt.
+	// Without EDNS the limit is 512, so it must be truncated with TC set.
 	if _, err := c.Write(buildQuery(1, "big.example", 1, 0)); err != nil {
 		t.Fatal(err)
 	}
@@ -207,28 +207,28 @@ func TestUDPResponseTruncatedWhenTooLarge(t *testing.T) {
 	buf := make([]byte, 65535)
 	n, _ := c.Read(buf)
 	if n > 512 {
-		t.Errorf("antwort ist %d byte, erwartet <= 512", n)
+		t.Errorf("response is %d bytes, want <= 512", n)
 	}
 	if buf[2]&0x02 == 0 {
-		t.Error("TC-bit nicht gesetzt")
+		t.Error("TC bit not set")
 	}
 
-	// Mit EDNS 4096: passt, darf nicht gekuerzt werden.
+	// With EDNS 4096 it fits and must not be truncated.
 	if _, err := c.Write(buildQuery(2, "big.example", 1, 4096)); err != nil {
 		t.Fatal(err)
 	}
 	c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	n, _ = c.Read(buf)
 	if n < 2000 {
-		t.Errorf("antwort ist %d byte, erwartet ungekuerzt (> 2000)", n)
+		t.Errorf("response is %d bytes, want it untruncated (> 2000)", n)
 	}
 	if buf[2]&0x02 != 0 {
-		t.Error("TC-bit gesetzt, obwohl die antwort passt")
+		t.Error("TC bit set even though the response fits")
 	}
 }
 
 func TestServfailWhenUpstreamUnreachable(t *testing.T) {
-	// Port 1 ist garantiert tot.
+	// Port 1 is guaranteed to be dead.
 	s := &server{
 		pool: NewPool([]*Upstream{{Addr: "127.0.0.1:1", Timeout: 500 * time.Millisecond, IdleAfter: time.Second}}),
 		sem:  make(chan struct{}, 4),
@@ -247,13 +247,13 @@ func TestServfailWhenUpstreamUnreachable(t *testing.T) {
 	buf := make([]byte, 65535)
 	n, err := c.Read(buf)
 	if err != nil {
-		t.Fatalf("keine antwort erhalten (windows liefe in den timeout): %v", err)
+		t.Fatalf("no response at all - Windows would sit through its timeout: %v", err)
 	}
 	if msgID(buf[:n]) != 7 {
-		t.Error("falsche transaction id in der SERVFAIL-antwort")
+		t.Error("wrong transaction id in the SERVFAIL response")
 	}
 	if got := rcode(buf[:n]); got != 2 {
-		t.Errorf("rcode = %d, erwartet 2 (SERVFAIL)", got)
+		t.Errorf("rcode = %d, want 2 (SERVFAIL)", got)
 	}
 }
 
@@ -268,11 +268,11 @@ func TestFailoverToSecondUpstream(t *testing.T) {
 		t.Fatal(err)
 	}
 	if msgID(resp) != 9 || counter.get() != 1 {
-		t.Errorf("antwort kam nicht vom zweiten upstream (%s)", up)
+		t.Errorf("response did not come from the second upstream (%s)", up)
 	}
-	// Der funktionierende Upstream muss jetzt der bevorzugte sein.
+	// The working upstream must now be the preferred one.
 	if p.cur != 1 {
-		t.Errorf("pool.cur = %d, erwartet 1 (sticky failover)", p.cur)
+		t.Errorf("pool.cur = %d, want 1 (sticky failover)", p.cur)
 	}
 }
 
@@ -283,31 +283,31 @@ func TestStaleConnectionIsRetried(t *testing.T) {
 	if _, err := u.Exchange(buildQuery(1, "a.example", 1, 0)); err != nil {
 		t.Fatal(err)
 	}
-	// Verbindung im Pool von aussen kaputt machen — simuliert einen Upstream,
-	// der die Leerlaufverbindung seinerseits geschlossen hat.
+	// Break the pooled connection from the outside, simulating an upstream that
+	// closed the idle connection on its end.
 	u.mu.Lock()
 	u.idle[0].Conn.Close()
 	u.mu.Unlock()
 
 	if _, err := u.Exchange(buildQuery(2, "b.example", 1, 0)); err != nil {
-		t.Fatalf("tote poolverbindung wurde nicht neu aufgebaut: %v", err)
+		t.Fatalf("dead pooled connection was not re-dialled: %v", err)
 	}
 	if counter.get() != 2 {
-		t.Errorf("upstream sah %d queries, erwartet 2", counter.get())
+		t.Errorf("upstream saw %d queries, want 2", counter.get())
 	}
 }
 
 func TestEDNSUDPSize(t *testing.T) {
 	if got := ednsUDPSize(buildQuery(1, "example.com", 1, 0)); got != 512 {
-		t.Errorf("ohne OPT: %d, erwartet 512", got)
+		t.Errorf("without OPT: %d, want 512", got)
 	}
 	if got := ednsUDPSize(buildQuery(1, "example.com", 1, 4096)); got != 4096 {
-		t.Errorf("mit OPT 4096: %d", got)
+		t.Errorf("with OPT 4096: %d", got)
 	}
 	if got := ednsUDPSize(buildQuery(1, "example.com", 1, 100)); got != 512 {
-		t.Errorf("mit OPT 100: %d, erwartet 512 (untergrenze)", got)
+		t.Errorf("with OPT 100: %d, want 512 (lower bound)", got)
 	}
-	// Kein Absturz bei Muell.
+	// Must not panic on garbage.
 	ednsUDPSize([]byte{0, 1, 2})
 	ednsUDPSize(append(buildQuery(1, "example.com", 1, 4096), 0xFF))
 }
@@ -321,7 +321,7 @@ func TestMalformedInputDoesNotPanic(t *testing.T) {
 		errorReply(truncated, 2)
 		truncate(truncated, 512)
 	}
-	// Namenslaenge zeigt ueber das Paketende hinaus.
+	// A name length that points past the end of the packet.
 	evil := append([]byte{}, q...)
 	evil[headerLen] = 0xFF
 	ednsUDPSize(evil)
@@ -341,7 +341,7 @@ func TestWithPort(t *testing.T) {
 	}
 	for in, want := range cases {
 		if got := withPort(in, "53"); got != want {
-			t.Errorf("withPort(%q) = %q, erwartet %q", in, got, want)
+			t.Errorf("withPort(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
